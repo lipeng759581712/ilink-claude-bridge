@@ -33,7 +33,7 @@ mkdir -p "$RUNTIME_DIR" "$INSTALL_DIR/state" "$INSTALL_DIR/scripts" "$USER_HOME/
 
 # 1) 桥接代码
 echo "==> 复制桥接代码"
-for f in bridge.js ilink.js claude-session.js qr-server.js qr.html dashboard.js dashboard.html package.json package-lock.json; do
+for f in bridge.js ilink.js claude-session.js qr-server.js qr.html package.json package-lock.json; do
   cp "$PKG_DIR/$f" "$INSTALL_DIR/$f"
 done
 
