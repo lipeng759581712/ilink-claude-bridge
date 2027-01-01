@@ -41,11 +41,12 @@ const DEFAULT_CWD = process.env.ILINK_CLAUDE_CWD || process.env.HOME || HERE;
 const MAX_SEND_CHARS = 1800;
 const MAX_PROGRESS_CHARS = 300;
 const PROGRESS_INTERVAL_MS = 3000;
-const PROGRESS_MIN_GAP_MS = 45_000;
+const PROGRESS_MIN_GAP_MS = 15_000;
 // 日志实测：iLink 云端出站会话窗口有限，收到入站消息后最多连续成功发送约 8~13 条，
 // 用完即返回 ret=-2 prepare failed，直到用户再发新消息才恢复。
 // 原来每 3 秒一条的进度消息几十秒就把窗口打爆，心跳和最终结果必然发不出去。
-// 所以进度和心跳统一限速：距上次成功发送至少 45 秒才发下一条（心跳检查 3 秒一次，最大间隔 < 60 秒）。
+// 所以进度与心跳分别限速：进度距上次进度至少 15 秒一条；心跳在距上次成功发送 ≥45 秒时补位（进度在发时不发心跳），
+// 心跳检查 3 秒一次，保证微信端 1 分钟内必有反馈。
 const HEARTBEAT_IDLE_MS = 45_000;
 const HEARTBEAT_REPEAT_MS = 45_000;
 const HEARTBEAT_CHECK_MS = 3_000;
@@ -270,6 +271,7 @@ async function main() {
   let typingTicket = "";
   let pausedUntil = 0;
   let lastOutboundAt = Date.now();
+  let lastProgressAt = 0;
   let sendsInWindow = 0;
   let lastContextToken = fs.existsSync(CONTEXT_TOKEN_FILE) ? fs.readFileSync(CONTEXT_TOKEN_FILE, "utf-8").trim() : "";
   let lastHeartbeatAt = 0;
@@ -610,7 +612,8 @@ async function main() {
     const p = pendingProgress.get(sessionId);
     if (!p) return;
     // 统一限速：出站窗口有限，进度消息不能把窗口打爆，给心跳和最终结果留出额度
-    if (Date.now() - lastOutboundAt < PROGRESS_MIN_GAP_MS) return;
+    // 进度与心跳各自按固定间隔限速，互不挤占（原来共用 lastOutboundAt + 45s 会导致进度/心跳互相吞掉）
+    if (Date.now() - lastProgressAt < PROGRESS_MIN_GAP_MS) return;
     if (sendsInWindow >= OUTBOUND_WINDOW_BUDGET - OUTBOUND_RESULT_RESERVE) {
       if (p.lines.length > 50) p.lines.splice(0, p.lines.length - 50);
       return;
@@ -620,7 +623,11 @@ async function main() {
     p.lines.length = 0;
     p.updatedAt = Date.now();
     p.count += 1;
-    if (text) safeSend(`⏳ ${trimText(text, MAX_PROGRESS_CHARS)}`, p.ctx, "progress");
+    if (text) {
+      lastProgressAt = Date.now();
+      log(`已发送进度: ${trimText(text, 80)}`);
+      safeSend(`⏳ ${trimText(text, MAX_PROGRESS_CHARS)}`, p.ctx, "progress");
+    }
   }
 
   function onClaudeEvent(sessionId, event) {
@@ -827,6 +834,7 @@ async function main() {
     if (sendsInWindow >= OUTBOUND_WINDOW_BUDGET - OUTBOUND_RESULT_RESERVE) return;
     lastHeartbeatAt = now;
     await setTyping(1);
+    log("已发送心跳");
     await safeSend("⏳ 仍在执行中…", { from_user_id: ownerUserId, context_token: lastContextToken }, "heartbeat");
   }
   const heartbeatTimer = setInterval(() => { heartbeat().catch((e) => errLog("[heartbeat]", String(e))); }, HEARTBEAT_CHECK_MS);
