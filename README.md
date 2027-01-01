@@ -93,3 +93,7 @@ launchctl load   ~/Library/LaunchAgents/com.ilink.claude-bridge.plist   # 启动
 
 - token 失效（errcode `-14`）时会暂停并写 `state/last-error.txt`，需要删除 `state/account.json` 后重新扫码。
 - iLink 的出站窗口与用户最近一条消息绑定，长时间没有新消息时 `sendMessage` 可能返回 `ret=-2`，桥接会退避并等用户再发一条消息后恢复。
+
+## 许可证
+
+[MIT](LICENSE)
