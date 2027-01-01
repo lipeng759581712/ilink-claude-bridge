@@ -1,0 +1,14 @@
+{
+  "name": "ilink-claude-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "腾讯官方 iLink Bot API <-> Claude Code 微信桥接服务",
+  "scripts": {
+    "serve": "node bridge.js serve",
+    "start": "node bridge.js serve"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

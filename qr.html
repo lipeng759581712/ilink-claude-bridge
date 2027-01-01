@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iLink Bot 扫码绑定</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #f5f6f8; color: #1f2329; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  .card { background: #fff; border-radius: 16px; padding: 32px 36px; box-shadow: 0 8px 30px rgba(0,0,0,.08); text-align: center; max-width: 420px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { font-size: 14px; color: #646a73; margin: 0 0 18px; line-height: 1.6; }
+  #qr img { width: 300px; height: 300px; display: block; margin: 0 auto 16px; }
+  #status { font-size: 14px; font-weight: 600; color: #1677ff; min-height: 22px; }
+  a { color: #1677ff; font-size: 13px; word-break: break-all; }
+  .hint { margin-top: 14px; font-size: 12px; color: #8f959e; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>微信扫码绑定 iLink Bot</h1>
+  <p>请使用微信扫一扫，确认绑定后服务会自动启动<br>二维码过期时会在下方提示，按提示刷新即可</p>
+  <div id="qr"><p>正在获取二维码…</p></div>
+  <div id="status"></div>
+  <div id="link"></div>
+  <div class="hint" id="hint"></div>
+</div>
+<script>
+const $qr = document.getElementById('qr');
+const $status = document.getElementById('status');
+const $link = document.getElementById('link');
+const $hint = document.getElementById('hint');
+let lastQrcode = '';
+let lastStatus = '';
+let lastUpdated = 0;
+
+async function refresh() {
+  $status.textContent = '正在生成新二维码…';
+  await fetch('/api/refresh', { method: 'POST' });
+  await check();
+}
+
+async function check() {
+  try {
+    const r = await fetch('/api/qr', { cache: 'no-store' });
+    const d = await r.json();
+    if (d.qrcode && d.qrcode !== lastQrcode) {
+      lastQrcode = d.qrcode;
+      lastUpdated = Date.now();
+      $qr.innerHTML = '<img src="/api/qr-image?t=' + lastUpdated + '" alt="二维码">';
+      $link.innerHTML = '<a href="' + d.qrcode_img_content + '" target="_blank">在浏览器中打开绑定链接</a>';
+    }
+    const st = d.status || 'wait';
+    if (st !== lastStatus) {
+      lastStatus = st;
+      const map = {
+        wait: '等待扫码…',
+        scaned: '已扫码，等待手机确认…',
+        confirmed: '✅ 绑定成功，服务即将启动',
+        expired: '二维码已过期，请点下方按钮刷新',
+        verify_code_blocked: '验证码错误次数过多，请刷新二维码',
+        need_verifycode: '请在手机上输入确认数字',
+        confirmed_but_need_verifycode: '请在手机上输入确认数字',
+        timeout: '二维码已过期，请刷新',
+        connected: '✅ 已连接，服务运行中',
+      };
+      $status.textContent = map[st] || st;
+      $status.style.color = st === 'expired' || st === 'verify_code_blocked' ? '#e34d59' : '#1677ff';
+      if (st === 'expired' || st === 'verify_code_blocked') {
+        $hint.innerHTML = '<button id="btn" onclick="refresh()">点击生成新二维码</button>';
+      } else if (st === 'need_verifycode' || st === 'confirmed_but_need_verifycode') {
+        $hint.textContent = '如需输入数字 PIN，请在服务启动时设置 ILINK_VERIFY_CODE';
+      } else {
+        $hint.innerHTML = '';
+      }
+    }
+    if (st === 'expired' || st === 'expired_at') {
+      const age = Date.now() - lastUpdated;
+      if (age > 100000) $status.textContent = '二维码可能已过期，请点下方按钮刷新';
+    }
+  } catch (e) {
+    $status.textContent = '无法连接服务: ' + e.message;
+  }
+}
+
+check();
+setInterval(check, 2000);
+</script>
+</body>
+</html>

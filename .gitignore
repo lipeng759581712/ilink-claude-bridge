@@ -1,0 +1,8 @@
+node_modules/
+# 运行状态与凭证：绝对不能提交
+state/*
+!state/.gitkeep
+runtime/
+*.log
+.DS_Store
+.env
