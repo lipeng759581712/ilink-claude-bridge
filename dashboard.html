@@ -361,7 +361,7 @@
 
   async function poll() {
     try {
-      const r = await fetch("/api/state", { cache: "no-store" });
+      const r = await fetch("/api/state" + (document.hidden ? "?bg=1" : ""), { cache: "no-store" });
       if (!r.ok) throw new Error("HTTP " + r.status);
       state = await r.json();
       lastStateAt = Date.now();
@@ -418,6 +418,13 @@
   setInterval(function () {
     if (document.getElementById("logsDetails").open && !document.hidden) loadLogs();
   }, 5000);
+
+  // 页面存活心跳：关闭标签页后 90 秒内不再触发自动打开，页面开着时后台新任务也不会重复切标签页
+  setInterval(function () {
+    if (document.hidden || document.visibilityState === "hidden") {
+      fetch("/api/heartbeat", { cache: "no-store" }).catch(function () {});
+    }
+  }, 10000);
 
   setInterval(tick, TICK_MS);
   poll();

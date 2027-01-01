@@ -163,6 +163,7 @@ export function createDashboard({ stateDir, port, getStatus, log } = {}) {
       if (now - lastUiSeenAt < UI_HEARTBEAT_WINDOW_MS) return;
       if (now - lastOpenAttemptAt < OPEN_THROTTLE_MS) return;
       lastOpenAttemptAt = now;
+      logLine("[dashboard] 自动后台打开浏览器页面");
       execFile("/usr/bin/open", ["-g", `http://127.0.0.1:${PORT}/`], { timeout: 10_000 }, (err) => {
         if (err) logLine("[dashboard] 后台打开浏览器失败:", String(err));
       });
@@ -184,7 +185,8 @@ export function createDashboard({ stateDir, port, getStatus, log } = {}) {
       return;
     }
     if (u.pathname === "/api/state") {
-      lastUiSeenAt = Date.now();
+      // 只有页面可见时发的轮询才算「页面活着」；后台隐藏标签页只靠 /api/heartbeat 低频续命
+      if (u.searchParams.get("bg") !== "1") lastUiSeenAt = Date.now();
       const s = statusFn() || {};
       return json(res, {
         now: Date.now(),
@@ -195,6 +197,10 @@ export function createDashboard({ stateDir, port, getStatus, log } = {}) {
         authAlert: s.authAlert || { active: false, lastDetectedAt: 0 },
         history,
       });
+    }
+    if (u.pathname === "/api/heartbeat") {
+      // 页面存活心跳（含后台标签页），不刷新 lastUiSeenAt
+      return json(res, { ok: true });
     }
     if (u.pathname === "/api/logs") {
       return json(res, { lines: readLogTail(LOG_FILE, LOG_TAIL_LINES, LOG_LINE_MAX_CHARS) });
