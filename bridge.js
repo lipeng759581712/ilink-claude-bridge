@@ -23,6 +23,7 @@ import {
   saveSessions,
 } from "./claude-session.js";
 import { startQrServer, openBrowser } from "./qr-server.js";
+import { createDashboard } from "./dashboard.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const STATE_DIR = process.env.ILINK_STATE_DIR || path.join(HERE, "state");
@@ -60,6 +61,7 @@ const RET2_BASE_COOLDOWN_MS = 75_000;   // ret=-2 后完全静默，让云端坏
 const RET2_MAX_COOLDOWN_MS = 180_000;
 const AUTH_WATCH_INTERVAL_MS = 10_000;
 const AUTH_ALERT_COOLDOWN_MS = 60_000;
+const SERVICE_STARTED_AT = Date.now();
 
 fs.mkdirSync(STATE_DIR, { recursive: true });
 const execFileAsync = promisify(execFile);
@@ -227,6 +229,34 @@ async function main() {
   }
 
   startQrServer();
+  const dashboard = createDashboard({
+    stateDir: STATE_DIR,
+    port: process.env.ILINK_DASHBOARD_PORT,
+    log,
+    getStatus: () => ({
+      service: {
+        startedAt: SERVICE_STARTED_AT,
+        cwd,
+        ownerUserId,
+        pausedUntil,
+        pollFailures,
+        lastPollOkAt,
+      },
+      queue: queue.map((q) => ({ key: q.key, prompt: q.prompt, queuedAt: q.queuedAt })),
+      outbound: {
+        ret2Until,
+        ret2Streak,
+        lastOutboundAt,
+        sendsInWindow,
+        budget: OUTBOUND_WINDOW_BUDGET,
+        outboxCount: pendingOutbound.length,
+        imageOutboxCount: listQueuedImages().length,
+        lastHeartbeatAt,
+      },
+      authAlert: { active: authUiSeen && busy.size > 0, lastDetectedAt: lastAuthDetectedAt },
+    }),
+  });
+  dashboard.start();
   const client = new ILinkClient({ token: account.bot_token, baseUrl: account.baseurl, routeTag: process.env.SK_ROUTE_TAG || "" });
   const sessions = loadSessions(SESSIONS_FILE);
   const chatMap = sessions.chatMap || {};
@@ -244,6 +274,9 @@ async function main() {
   let lastContextToken = fs.existsSync(CONTEXT_TOKEN_FILE) ? fs.readFileSync(CONTEXT_TOKEN_FILE, "utf-8").trim() : "";
   let lastHeartbeatAt = 0;
   let lastAuthAlertAt = 0;
+  let lastAuthDetectedAt = 0;
+  let lastPollOkAt = 0;
+  let pollFailures = 0;
 
   async function refreshTypingTicket() {
     const cfg = await client.getConfig(ownerUserId, lastContextToken || undefined);
@@ -591,6 +624,7 @@ async function main() {
   }
 
   function onClaudeEvent(sessionId, event) {
+    dashboard?.taskEvent(sessionId, event);
     const p = pendingProgress.get(sessionId);
     if (!p) return;
     if (event.kind === "status") {
@@ -609,6 +643,11 @@ async function main() {
       endTypingIfIdle();
       const duration = event.durationMs ? ` (${(event.durationMs / 1000).toFixed(1)}s)` : "";
       const parsed = event.error ? { text: "", images: [] } : parseImageDirectives(event.text);
+      dashboard?.taskFinish(sessionId, {
+        status: event.error ? "error" : "done",
+        result: event.error ? String(event.error) : parsed.text,
+        durationMs: event.durationMs,
+      });
       const body = event.error
         ? `❌ Claude 执行失败: ${trimText(event.error, 600)}`
         : `✅ ${parsed.text || "（Claude 没有返回文本）"}`;
@@ -628,6 +667,7 @@ async function main() {
   }
 
   function onClaudeExit(sessionId, reason) {
+    dashboard?.taskFinish(sessionId, { status: "exited", result: reason });
     const p = pendingProgress.get(sessionId);
     if (p) {
       if (p.timer) clearInterval(p.timer);
@@ -716,6 +756,8 @@ async function main() {
     p.timer = setInterval(() => flushProgress(sid), PROGRESS_INTERVAL_MS);
     p.timer.unref();
     pendingProgress.set(sid, p);
+    dashboard?.taskStart(sid, { chatId: key, prompt });
+    dashboard?.ensureOpen();
     log(`任务开始 chat=${key} session=${sid.slice(0, 8)} prompt=${trimText(prompt, 80)}`);
     safeSend("已收到，开始执行", ctx, "ack");
     setTyping(1).catch(() => {});
@@ -763,7 +805,7 @@ async function main() {
       }
     }
     if (busy.has(key)) {
-      queue.push({ key, msg, prompt: text });
+      queue.push({ key, msg, prompt: text, queuedAt: Date.now() });
       safeSend(`已排队，等当前任务完成后执行（队列第 ${queue.filter((q) => q.key === key).length} 条）`, { from_user_id: msg.from_user_id, context_token: msg.context_token }, "queue");
       return;
     }
@@ -802,6 +844,7 @@ async function main() {
       const authUi = names.has("SecurityAgent") || names.has("osascript");
       if (authUi && !authUiSeen) {
         authUiSeen = true;
+        lastAuthDetectedAt = Date.now();
         if (Date.now() - lastAuthAlertAt < AUTH_ALERT_COOLDOWN_MS) return;
         lastAuthAlertAt = Date.now();
         log("检测到系统授权/密码弹窗");
@@ -851,6 +894,8 @@ async function main() {
           throw new Error(`getUpdates ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg}`);
         }
         failures = 0;
+        pollFailures = 0;
+        lastPollOkAt = Date.now();
         if (resp.longpolling_timeout_ms > 0) {
           // 客户端超时设置固定，服务端建议值仅作参考
         }
@@ -861,6 +906,7 @@ async function main() {
         for (const msg of resp.msgs || []) onInbound(msg);
       } catch (e) {
         failures += 1;
+        pollFailures = failures;
         errLog(`getUpdates 异常 (${failures}):`, String(e));
         await sleep(failures >= 3 ? 30_000 : 2_000);
       }
